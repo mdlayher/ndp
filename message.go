@@ -89,6 +89,13 @@ func ParseMessage(b []byte) (Message, error) {
 
 	var m Message
 	t := ipv6.ICMPType(b[0])
+
+	// RFC 4861, Section 6.1.2: a Router Advertisement with a non-zero ICMP
+	// Code is invalid and must be silently discarded.
+	if t == ipv6.ICMPTypeRouterAdvertisement && b[1] != 0 {
+		return nil, fmt.Errorf("ndp: Router Advertisement with non-zero ICMPv6 code %d: %w", b[1], errParseMessage)
+	}
+
 	switch t {
 	case ipv6.ICMPTypeNeighborAdvertisement:
 		m = new(NeighborAdvertisement)
