@@ -6,6 +6,7 @@ package ndp
 import (
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -744,6 +745,36 @@ func roTests() []optionSub {
 			},
 			ok: true,
 		},
+		{
+			name: "ok, length 32",
+			os: []Option{
+				&RawOption{
+					Type:   10,
+					Length: 32,
+					Value:  ndptest.Zero(254),
+				},
+			},
+			bs: [][]byte{
+				{0x0a, 32},
+				ndptest.Zero(254),
+			},
+			ok: true,
+		},
+		{
+			name: "ok, length 255",
+			os: []Option{
+				&RawOption{
+					Type:   10,
+					Length: 255,
+					Value:  ndptest.Zero(2038),
+				},
+			},
+			bs: [][]byte{
+				{0x0a, 255},
+				ndptest.Zero(2038),
+			},
+			ok: true,
+		},
 	}
 }
 
@@ -795,6 +826,37 @@ func rdnssTests() []optionSub {
 			},
 			ok: true,
 		},
+		longRDNSSTest(),
+	}
+}
+
+// longRDNSSTest is a recursive DNS server option of 16 servers, 33 units
+// long.
+func longRDNSSTest() optionSub {
+	var (
+		servers []netip.Addr
+		bs      = [][]byte{
+			{25, 33},
+			{0x00, 0x00},
+			{0x00, 0x00, 0x0e, 0x10},
+		}
+	)
+	for i := 1; i <= 16; i++ {
+		s := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(i)})
+		servers = append(servers, s)
+		bs = append(bs, s.AsSlice())
+	}
+
+	return optionSub{
+		name: "ok, 16 servers",
+		os: []Option{
+			&RecursiveDNSServer{
+				Lifetime: 1 * time.Hour,
+				Servers:  servers,
+			},
+		},
+		bs: bs,
+		ok: true,
 	}
 }
 
@@ -856,6 +918,20 @@ func raFlagsExtensionTests() []optionSub {
 					128, 0, 0, 0, 0, 0,
 					0, 0, 0, 0, 0, 0, 0, 0,
 				},
+			},
+			ok: true,
+		},
+		{
+			name: "ok, length 32",
+			os: []Option{
+				&RAFlagsExtension{
+					Flags: RAFlags(append([]byte{0x80}, ndptest.Zero(253)...)),
+				},
+			},
+			bs: [][]byte{
+				{26, 32},
+				{128},
+				ndptest.Zero(253),
 			},
 			ok: true,
 		},
@@ -969,6 +1045,41 @@ func dnsslTests() []optionSub {
 			},
 			ok: true,
 		},
+		longDNSSLTest(),
+	}
+}
+
+// longDNSSLTest is a search list of five domains with 41-byte first labels,
+// 33 units long.
+func longDNSSLTest() optionSub {
+	var (
+		names []string
+		bs    = [][]byte{
+			{31, 33},
+			// Reserved.
+			{0x00, 0x00},
+			// Lifetime.
+			{0x00, 0x00, 0x0e, 0x10},
+		}
+	)
+	for i := 0; i < 5; i++ {
+		label := strings.Repeat("a", 40) + strconv.Itoa(i)
+		names = append(names, label+".example")
+		bs = append(bs, []byte{41}, []byte(label), []byte{7}, []byte("example"), []byte{0x00})
+	}
+	// Padding.
+	bs = append(bs, ndptest.Zero(1))
+
+	return optionSub{
+		name: "ok, length 33",
+		os: []Option{
+			&DNSSearchList{
+				Lifetime:    1 * time.Hour,
+				DomainNames: names,
+			},
+		},
+		bs: bs,
+		ok: true,
 	}
 }
 
@@ -1022,8 +1133,21 @@ func cpTests() []optionSub {
 			bs:   urnBytes,
 			ok:   true,
 		},
+		{
+			name: "ok, length 32",
+			os:   []Option{mustCaptivePortal(longURI)},
+			bs: [][]byte{
+				{37, 32},
+				// URI, no padding.
+				[]byte(longURI),
+			},
+			ok: true,
+		},
 	}
 }
+
+// longURI fills a captive portal option of 256 bytes exactly.
+var longURI = "https://captive.example/" + strings.Repeat("a", 254-len("https://captive.example/"))
 
 func pref64Tests() []optionSub {
 	return []optionSub{
@@ -1149,6 +1273,16 @@ func nonceTests() []optionSub {
 				{14, 2},
 				// Nonce.
 				ndptest.Zero(14),
+			},
+			ok: true,
+		},
+		{
+			name: "ok, length 32",
+			os:   []Option{&Nonce{b: make([]byte, 254)}},
+			bs: [][]byte{
+				{14, 32},
+				// Nonce.
+				ndptest.Zero(254),
 			},
 			ok: true,
 		},
