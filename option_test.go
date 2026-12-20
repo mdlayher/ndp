@@ -4,6 +4,7 @@ package ndp
 // and unmarshaling functions.
 
 import (
+	"bytes"
 	"net"
 	"net/netip"
 	"strings"
@@ -475,6 +476,81 @@ func TestRouteInformationUnmarshalPrefixLength(t *testing.T) {
 			want := &RouteInformation{
 				PrefixLength: mask,
 				Prefix:       prefix,
+			}
+
+			if diff := cmp.Diff(want, ri, cmp.Comparer(addrEqual)); diff != "" {
+				t.Fatalf("unexpected route information (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestRouteInformationUnmarshalUnalignedPrefixLength(t *testing.T) {
+	tests := []struct {
+		name   string
+		length uint8
+		mask   uint8
+		prefix []byte
+		want   string
+	}{
+		{
+			name:   "60 bits keeps the high nibble of byte 8",
+			length: 2,
+			mask:   60,
+			prefix: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0xa0},
+			want:   "2001:db8:0:a0::",
+		},
+		{
+			name:   "60 bits ignores bits beyond the length",
+			length: 2,
+			mask:   60,
+			prefix: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0xaf},
+			want:   "2001:db8:0:a0::",
+		},
+		{
+			name:   "60 bits in a length 3 option",
+			length: 3,
+			mask:   60,
+			prefix: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0xaf},
+			want:   "2001:db8:0:a0::",
+		},
+		{
+			name:   "1 bit",
+			length: 2,
+			mask:   1,
+			prefix: []byte{0xff},
+			want:   "8000::",
+		},
+		{
+			name:   "127 bits",
+			length: 3,
+			mask:   127,
+			prefix: bytes.Repeat([]byte{0xff}, 16),
+			want:   "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bs := [][]byte{
+				{24, tt.length},
+				{tt.mask},
+				{0x00},
+				ndptest.Zero(4),
+				tt.prefix,
+			}
+			b := ndptest.Merge(bs)
+			// Pad to the option's declared length.
+			b = append(b, make([]byte, int(tt.length)*8-len(b))...)
+
+			ri := new(RouteInformation)
+			if err := ri.unmarshal(b); err != nil {
+				t.Fatalf("failed to unmarshal: %v", err)
+			}
+
+			want := &RouteInformation{
+				PrefixLength: tt.mask,
+				Prefix:       netip.MustParseAddr(tt.want),
 			}
 
 			if diff := cmp.Diff(want, ri, cmp.Comparer(addrEqual)); diff != "" {

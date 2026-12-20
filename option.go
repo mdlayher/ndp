@@ -373,13 +373,18 @@ func (ri *RouteInformation) unmarshal(b []byte) error {
 		return err
 	}
 
-	// Take up to the specified number of IP bytes into the prefix.
+	// Take the bytes holding the specified number of prefix bits, then clear
+	// any bits beyond the prefix length, which the receiver must ignore.
 	var (
 		addr [16]byte
-		buf  = raw.Value[6 : 6+(l/8)]
+		buf  = raw.Value[6 : 6+(int(l)+7)/8]
 	)
 
 	copy(addr[:], buf)
+
+	if l%8 != 0 {
+		addr[l/8] &= 0xff << (8 - l%8)
+	}
 
 	*ri = RouteInformation{
 		PrefixLength:  l,
