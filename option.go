@@ -273,7 +273,9 @@ var _ Option = &RouteInformation{}
 // A RouteInformation is a Route Information option, as described in RFC 4191,
 // Section 2.3.
 type RouteInformation struct {
-	PrefixLength  uint8
+	PrefixLength uint8
+	// Preference is the reserved value 2 when the option carries it, and the
+	// caller must then ignore the option (RFC 4191, Section 2.3).
 	Preference    Preference
 	RouteLifetime time.Duration
 	Prefix        netip.Addr
@@ -369,9 +371,12 @@ func (ri *RouteInformation) unmarshal(b []byte) error {
 		lt   = time.Duration(binary.BigEndian.Uint32(raw.Value[2:6])) * time.Second
 	)
 
-	if err := checkPreference(pref); err != nil {
-		return err
-	}
+	// Per RFC 4191, Section 2.3:
+	// "If the Reserved (10) value is received, the Route Information Option
+	// MUST be ignored."
+	//
+	// The option, not the message, is ignored, so a reserved preference parses
+	// and the caller ignores the option.
 
 	// Take up to the specified number of IP bytes into the prefix.
 	var (
