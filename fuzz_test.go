@@ -90,6 +90,10 @@ func Test_fuzz(t *testing.T) {
 			s: "\x850000000\x1f\x04000000\x010\x020" +
 				"0\x0exn---00000H00F\x01@\x00\x00",
 		},
+		{
+			name: "RA flags extension no flags set",
+			s:    "\x850000000\x1a\x01\x00\x00\x00\x00\x00\x00",
+		},
 	}
 
 	for _, tt := range tests {
