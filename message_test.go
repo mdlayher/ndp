@@ -191,6 +191,36 @@ func TestParseMessageError(t *testing.T) {
 	}
 }
 
+func TestParseMessageRouterAdvertisementCode(t *testing.T) {
+	body := ndptest.Zero(12)
+
+	for _, code := range []byte{0, 1, 7, 255} {
+		b := append([]byte{134, code, 0x00, 0x00}, body...)
+		_, err := ndp.ParseMessage(b)
+		if code == 0 {
+			if err != nil {
+				t.Fatalf("code 0: unexpected error: %v", err)
+			}
+			continue
+		}
+
+		if err == nil {
+			t.Fatalf("code %d: expected an error, but none occurred", code)
+		}
+		if perr := errors.Unwrap(err); perr.Error() != "failed to parse message" {
+			t.Fatalf("code %d: unexpected error: %v", code, err)
+		}
+	}
+}
+
+// Only a Router Advertisement is rejected for a non-zero code.
+func TestParseMessageOtherCodeUnchecked(t *testing.T) {
+	b := append([]byte{133, 7, 0x00, 0x00}, ndptest.Zero(4)...)
+	if _, err := ndp.ParseMessage(b); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestMarshalMessageChecksum(t *testing.T) {
 	var (
 		source      = netip.MustParseAddr("2001:db8::10")
