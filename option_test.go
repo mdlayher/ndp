@@ -238,15 +238,6 @@ func TestOptionUnmarshalError(t *testing.T) {
 						ndptest.Zero(4),
 					},
 				},
-				{
-					name: "bad preference",
-					bs: [][]byte{
-						{24, 0x01},
-						// Reserved preference.
-						{0, 0x10},
-						ndptest.Zero(4),
-					},
-				},
 			},
 		},
 		{
@@ -887,6 +878,29 @@ func riTests() []optionSub {
 				// Prefix, full size due to /96 length.
 				{0x20, 0x1, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00},
 				ndptest.Zero(8),
+			},
+			ok: true,
+		},
+		{
+			name: "ok, reserved preference",
+			os: []Option{
+				&RouteInformation{
+					PrefixLength:  0,
+					Preference:    prfReserved,
+					RouteLifetime: 1 * time.Second,
+					Prefix:        netip.IPv6Unspecified(),
+				},
+			},
+			bs: [][]byte{
+				// Option type and length.
+				{24, 0x01},
+				// Prefix length.
+				{0},
+				// Reserved preference, which the receiver ignores the option
+				// for, not the message.
+				{0x10},
+				// Route lifetime.
+				{0x00, 0x00, 0x00, 0x01},
 			},
 			ok: true,
 		},
