@@ -1,9 +1,15 @@
 package ndp
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func Test_fuzz(t *testing.T) {
-	tests := []struct {
+// FuzzParseMessage checks that any message which parses also marshals, and
+// that the marshaled bytes parse again.
+func FuzzParseMessage(f *testing.F) {
+	// Inputs which once broke the round trip.
+	seeds := []struct {
 		name string
 		s    string
 	}{
@@ -96,9 +102,53 @@ func Test_fuzz(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_ = fuzz([]byte(tt.s))
-		})
+	for _, s := range seeds {
+		f.Add([]byte(s.s))
 	}
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m, err := ParseMessage(b)
+		if err != nil {
+			return
+		}
+
+		b2, err := MarshalMessage(m)
+		if err != nil {
+			// RFC 5175, Section 4: an RA Flags Extension "MUST NOT be added
+			// to a Router Advertisement message if no flags in the option
+			// are set." Parsing accepts such an option and marshaling
+			// refuses it by design, so the round trip does not apply.
+			if hasEmptyRAFlags(m) {
+				return
+			}
+
+			t.Fatalf("failed to marshal: %v", err)
+		}
+
+		if _, err := ParseMessage(b2); err != nil {
+			t.Fatalf("failed to parse: %v", err)
+		}
+	})
+}
+
+// hasEmptyRAFlags reports whether m carries an RAFlagsExtension with no flags
+// set.
+func hasEmptyRAFlags(m Message) bool {
+	var opts []Option
+	switch m := m.(type) {
+	case *RouterSolicitation:
+		opts = m.Options
+	case *RouterAdvertisement:
+		opts = m.Options
+	case *NeighborSolicitation:
+		opts = m.Options
+	case *NeighborAdvertisement:
+		opts = m.Options
+	}
+
+	return slices.ContainsFunc(opts, func(o Option) bool {
+		ra, ok := o.(*RAFlagsExtension)
+
+		return ok && !slices.ContainsFunc(ra.Flags, func(b byte) bool { return b != 0 })
+	})
 }
