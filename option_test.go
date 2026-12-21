@@ -4,6 +4,7 @@ package ndp
 // and unmarshaling functions.
 
 import (
+	"bytes"
 	"net"
 	"net/netip"
 	"strings"
@@ -139,6 +140,13 @@ func TestOptionUnmarshalError(t *testing.T) {
 				{
 					name: "misleading length",
 					bs:   [][]byte{{0x10, 0x10}},
+				},
+				{
+					name: "long, truncated",
+					bs: [][]byte{
+						{0x0a, 32},
+						ndptest.Zero(253),
+					},
 				},
 			},
 		},
@@ -484,6 +492,122 @@ func TestRouteInformationUnmarshalPrefixLength(t *testing.T) {
 	}
 }
 
+func TestRouteInformationUnmarshalPartialPrefix(t *testing.T) {
+	// Every bit of the prefix field is set on the wire. The bits of a partial
+	// byte within the prefix length must be kept, and the reserved bits after
+	// the prefix length must be ignored.
+	tests := []struct {
+		name   string
+		length uint8
+		mask   uint8
+		want   netip.Addr
+	}{
+		{
+			name:   "/1",
+			length: 2,
+			mask:   1,
+			want:   netip.MustParseAddr("8000::"),
+		},
+		{
+			name:   "/60",
+			length: 2,
+			mask:   60,
+			want:   netip.MustParseAddr("ffff:ffff:ffff:fff0::"),
+		},
+		{
+			name:   "/60, length 3",
+			length: 3,
+			mask:   60,
+			want:   netip.MustParseAddr("ffff:ffff:ffff:fff0::"),
+		},
+		{
+			name:   "/65",
+			length: 3,
+			mask:   65,
+			want:   netip.MustParseAddr("ffff:ffff:ffff:ffff:8000::"),
+		},
+		{
+			name:   "/127",
+			length: 3,
+			mask:   127,
+			want:   netip.MustParseAddr("ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bs := [][]byte{
+				// Option type and length.
+				{24, tt.length},
+				// Prefix length.
+				{tt.mask},
+				// Preference.
+				{0x00},
+				// Route lifetime.
+				ndptest.Zero(4),
+				// Prefix, with every reserved bit set.
+				bytes.Repeat([]byte{0xff}, int(tt.length-1)*8),
+			}
+
+			ri := new(RouteInformation)
+			if err := ri.unmarshal(ndptest.Merge(bs)); err != nil {
+				t.Fatalf("failed to unmarshal: %v", err)
+			}
+
+			want := &RouteInformation{
+				PrefixLength: tt.mask,
+				Prefix:       tt.want,
+			}
+
+			if diff := cmp.Diff(want, ri, cmp.Comparer(addrEqual)); diff != "" {
+				t.Fatalf("unexpected route information (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestNewCaptivePortal(t *testing.T) {
+	// Only an IP address literal as the host or a path element is refused.
+	// One which appears anywhere else in the URI is left alone.
+	tests := []struct {
+		name, uri string
+	}{
+		{
+			name: "DNS host",
+			uri:  "https://portal.example.com/portal",
+		},
+		{
+			name: "DNS host and port",
+			uri:  "https://portal.example.com:8443/portal",
+		},
+		{
+			name: "DNS host with IPv4 labels",
+			uri:  "https://192.0.2.1.example.com/portal",
+		},
+		{
+			name: "IPv4 user info",
+			uri:  "https://192.0.2.1@portal.example.com/portal",
+		},
+		{
+			name: "IPv4 query",
+			uri:  "https://portal.example.com/portal?ip=192.0.2.1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cp, err := NewCaptivePortal(tt.uri)
+			if err != nil {
+				t.Fatalf("failed to create captive portal: %v", err)
+			}
+
+			if diff := cmp.Diff(tt.uri, cp.URI); diff != "" {
+				t.Fatalf("unexpected URI (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestNewCaptivePortalErrors(t *testing.T) {
 	tests := []struct {
 		name, uri string
@@ -512,6 +636,34 @@ func TestNewCaptivePortalErrors(t *testing.T) {
 			name: "IPv6 path",
 			uri:  "2001:db8::1/portal",
 		},
+		{
+			name: "IPv4 host",
+			uri:  "https://192.0.2.1/portal",
+		},
+		{
+			name: "IPv4 host and port",
+			uri:  "https://192.0.2.1:443/portal",
+		},
+		{
+			name: "IPv4 host, no scheme",
+			uri:  "//192.0.2.1/portal",
+		},
+		{
+			name: "IPv6 host",
+			uri:  "https://[2001:db8::1]/portal",
+		},
+		{
+			name: "IPv6 host and port",
+			uri:  "https://[2001:db8::1]:443/portal",
+		},
+		{
+			name: "IPv4-mapped IPv6 host",
+			uri:  "https://[::ffff:192.0.2.1]/portal",
+		},
+		{
+			name: "IPv6 host with zone",
+			uri:  "https://[fe80::1%25eth0]/portal",
+		},
 	}
 
 	for _, tt := range tests {
@@ -523,6 +675,30 @@ func TestNewCaptivePortalErrors(t *testing.T) {
 
 			t.Logf("err: %v", err)
 		})
+	}
+}
+
+func TestPREF64LifetimeRounding(t *testing.T) {
+	// The lifetime is encoded in units of 8 seconds. One just short of
+	// halfway past the maximum rounds down to the maximum instead of being
+	// rejected.
+	p := &PREF64{
+		Prefix:   netip.MustParsePrefix("2001:db8::/96"),
+		Lifetime: (8*8191+4)*time.Second - time.Nanosecond,
+	}
+
+	b, err := p.marshal()
+	if err != nil {
+		t.Fatalf("failed to marshal: %v", err)
+	}
+
+	var got PREF64
+	if err := got.unmarshal(b); err != nil {
+		t.Fatalf("failed to unmarshal: %v", err)
+	}
+
+	if want := 8 * 8191 * time.Second; got.Lifetime != want {
+		t.Fatalf("unexpected lifetime: got %s, want %s", got.Lifetime, want)
 	}
 }
 
@@ -744,6 +920,37 @@ func roTests() []optionSub {
 			},
 			ok: true,
 		},
+
+		{
+			name: "ok, length 32",
+			os: []Option{
+				&RawOption{
+					Type:   10,
+					Length: 32,
+					Value:  ndptest.Zero(254),
+				},
+			},
+			bs: [][]byte{
+				{0x0a, 32},
+				ndptest.Zero(254),
+			},
+			ok: true,
+		},
+		{
+			name: "ok, maximum length",
+			os: []Option{
+				&RawOption{
+					Type:   10,
+					Length: 255,
+					Value:  ndptest.Zero(2038),
+				},
+			},
+			bs: [][]byte{
+				{0x0a, 255},
+				ndptest.Zero(2038),
+			},
+			ok: true,
+		},
 	}
 }
 
@@ -752,6 +959,23 @@ func rdnssTests() []optionSub {
 		first  = netip.MustParseAddr("2001:db8::1")
 		second = netip.MustParseAddr("2001:db8::2")
 	)
+
+	// Sixteen servers fill an option of 33 units.
+	var (
+		many      []netip.Addr
+		manyBytes = [][]byte{
+			{25, 33},
+			{0x00, 0x00},
+			{0x00, 0x00, 0x0e, 0x10},
+		}
+	)
+
+	for i := 1; i <= 16; i++ {
+		s := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 15: byte(i)})
+
+		many = append(many, s)
+		manyBytes = append(manyBytes, s.AsSlice())
+	}
 
 	return []optionSub{
 		{
@@ -793,6 +1017,18 @@ func rdnssTests() []optionSub {
 				first.AsSlice(),
 				second.AsSlice(),
 			},
+			ok: true,
+		},
+
+		{
+			name: "ok, sixteen servers",
+			os: []Option{
+				&RecursiveDNSServer{
+					Lifetime: 1 * time.Hour,
+					Servers:  many,
+				},
+			},
+			bs: manyBytes,
 			ok: true,
 		},
 	}
@@ -859,10 +1095,48 @@ func raFlagsExtensionTests() []optionSub {
 			},
 			ok: true,
 		},
+
+		{
+			name: "ok, length 32",
+			os: []Option{
+				&RAFlagsExtension{
+					Flags: RAFlags(append([]byte{0x80}, ndptest.Zero(253)...)),
+				},
+			},
+			bs: [][]byte{
+				{26, 32},
+				{0x80},
+				ndptest.Zero(253),
+			},
+			ok: true,
+		},
 	}
 }
 
 func dnsslTests() []optionSub {
+	// Four domains with a first label of the maximum size fill an option of
+	// 38 units.
+	var (
+		long      []string
+		longBytes = [][]byte{
+			{31, 38},
+			// Reserved.
+			{0x00, 0x00},
+			// Lifetime.
+			{0x00, 0x00, 0x0e, 0x10},
+		}
+	)
+
+	for _, c := range []string{"a", "b", "c", "d"} {
+		label := strings.Repeat(c, 63)
+
+		long = append(long, label+".example")
+		longBytes = append(longBytes, []byte{63}, []byte(label), []byte{7}, []byte("example"), []byte{0x00})
+	}
+
+	// Padding.
+	longBytes = append(longBytes, ndptest.Zero(4))
+
 	return []optionSub{
 		{
 			name: "bad, no domains",
@@ -969,6 +1243,18 @@ func dnsslTests() []optionSub {
 			},
 			ok: true,
 		},
+
+		{
+			name: "ok, long domains",
+			os: []Option{
+				&DNSSearchList{
+					Lifetime:    1 * time.Hour,
+					DomainNames: long,
+				},
+			},
+			bs: longBytes,
+			ok: true,
+		},
 	}
 }
 
@@ -980,6 +1266,10 @@ func cpTests() []optionSub {
 		// Padding.
 		ndptest.Zero(2),
 	}
+
+	// The longest URI the constructor accepts, which fills an option of 33
+	// units.
+	long := "https://example.com/" + strings.Repeat("x", 235)
 
 	return []optionSub{
 		// Some of these cases are not permitted by the constructor; create them
@@ -1022,6 +1312,23 @@ func cpTests() []optionSub {
 			bs:   urnBytes,
 			ok:   true,
 		},
+
+		{
+			name: "bad, too long",
+			os:   []Option{&CaptivePortal{URI: strings.Repeat("x", 2039)}},
+		},
+		{
+			name: "ok, longest constructor URI",
+			os:   []Option{mustCaptivePortal(long)},
+			bs: [][]byte{
+				{37, 33},
+				// URI.
+				[]byte(long),
+				// Padding.
+				ndptest.Zero(7),
+			},
+			ok: true,
+		},
 	}
 }
 
@@ -1030,37 +1337,55 @@ func pref64Tests() []optionSub {
 		{
 			name: "bad, invalid prefix size",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/33"), Lifetime: time.Duration(0)},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/33"),
+					Lifetime: time.Duration(0),
+				},
 			},
 		},
 		{
 			name: "bad, invalid lifetime",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/32"), Lifetime: time.Hour * 24},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/32"),
+					Lifetime: time.Hour * 24,
+				},
 			},
 		},
 		{
 			name: "bad, negative lifetime rounded to zero",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/96"), Lifetime: -time.Nanosecond},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/96"),
+					Lifetime: -time.Nanosecond,
+				},
 			},
 		},
 		{
 			name: "bad, lifetime wraps to zero",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/96"), Lifetime: time.Second * 8 * 65536},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/96"),
+					Lifetime: time.Second * 8 * 65536,
+				},
 			},
 		},
 		{
 			name: "bad, lifetime wraps to valid value",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/96"), Lifetime: time.Second * 8 * (65536 + 8191)},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/96"),
+					Lifetime: time.Second * 8 * (65536 + 8191),
+				},
 			},
 		},
 		{
 			name: "bad, rounded lifetime exceeds maximum",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/96"), Lifetime: time.Second * (8*8191 + 4)},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/96"),
+					Lifetime: time.Second * (8*8191 + 4),
+				},
 			},
 		},
 		{
@@ -1079,7 +1404,10 @@ func pref64Tests() []optionSub {
 		{
 			name: "ok, smallest prefix, max lifetime",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/96"), Lifetime: time.Second * 8 * 8191},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/96"),
+					Lifetime: time.Second * 8 * 8191,
+				},
 			},
 			bs: [][]byte{
 				{0x26, 0x02}, {
@@ -1092,7 +1420,10 @@ func pref64Tests() []optionSub {
 		{
 			name: "ok, /64 prefix",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/64"), Lifetime: time.Second * 8 * 8191},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/64"),
+					Lifetime: time.Second * 8 * 8191,
+				},
 			},
 			bs: [][]byte{
 				{0x26, 0x02}, {
@@ -1105,7 +1436,10 @@ func pref64Tests() []optionSub {
 		{
 			name: "ok, /56 prefix",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/56"), Lifetime: time.Second * 8 * 8191},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/56"),
+					Lifetime: time.Second * 8 * 8191,
+				},
 			},
 			bs: [][]byte{
 				{0x26, 0x02}, {
@@ -1118,7 +1452,10 @@ func pref64Tests() []optionSub {
 		{
 			name: "ok, /48 prefix",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/48"), Lifetime: time.Second * 8 * 8191},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/48"),
+					Lifetime: time.Second * 8 * 8191,
+				},
 			},
 			bs: [][]byte{
 				{0x26, 0x02}, {
@@ -1131,7 +1468,10 @@ func pref64Tests() []optionSub {
 		{
 			name: "ok, /40 prefix",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/40"), Lifetime: time.Second * 8 * 8191},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/40"),
+					Lifetime: time.Second * 8 * 8191,
+				},
 			},
 			bs: [][]byte{
 				{0x26, 0x02}, {
@@ -1144,7 +1484,10 @@ func pref64Tests() []optionSub {
 		{
 			name: "ok, maximum prefix, small lifetime",
 			os: []Option{
-				&PREF64{Prefix: netip.MustParsePrefix("2001:db8::/32"), Lifetime: time.Minute * 10},
+				&PREF64{
+					Prefix:   netip.MustParsePrefix("2001:db8::/32"),
+					Lifetime: time.Minute * 10,
+				},
 			},
 			bs: [][]byte{
 				{0x26, 0x02}, {
@@ -1199,6 +1542,17 @@ func nonceTests() []optionSub {
 			},
 			ok: true,
 		},
+
+		{
+			name: "ok, length 32",
+			os:   []Option{&Nonce{b: make([]byte, 254)}},
+			bs: [][]byte{
+				{14, 32},
+				// Nonce.
+				ndptest.Zero(254),
+			},
+			ok: true,
+		},
 	}
 }
 
@@ -1209,22 +1563,4 @@ func mustCaptivePortal(uri string) *CaptivePortal {
 	}
 
 	return cp
-}
-
-func TestPREF64LifetimeRounding(t *testing.T) {
-	p := &PREF64{
-		Prefix:   netip.MustParsePrefix("2001:db8::/96"),
-		Lifetime: time.Second*(8*8191+4) - time.Nanosecond,
-	}
-	b, err := p.marshal()
-	if err != nil {
-		t.Fatalf("failed to marshal: %v", err)
-	}
-	var got PREF64
-	if err := got.unmarshal(b); err != nil {
-		t.Fatalf("failed to unmarshal: %v", err)
-	}
-	if want := time.Second * 8 * 8191; got.Lifetime != want {
-		t.Fatalf("unexpected lifetime: got %s, want %s", got.Lifetime, want)
-	}
 }
