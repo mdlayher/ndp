@@ -82,3 +82,21 @@ func testInterface(t *testing.T) *net.Interface {
 	t.Skip("skipping, could not find a usable IPv6-enabled interface")
 	return nil
 }
+
+func loopbackName(t *testing.T) string {
+	t.Helper()
+
+	ifis, err := net.Interfaces()
+	if err != nil {
+		t.Fatalf("failed to get interfaces: %v", err)
+	}
+
+	for _, ifi := range ifis {
+		if ifi.Flags&net.FlagLoopback != 0 {
+			return ifi.Name
+		}
+	}
+
+	t.Skip("skipping, could not find a loopback interface")
+	return ""
+}

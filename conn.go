@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"strconv"
 	"time"
 
 	"golang.org/x/net/icmp"
@@ -46,7 +47,9 @@ func Listen(ifi *net.Interface, addr Addr) (*Conn, netip.Addr, error) {
 		return nil, netip.Addr{}, err
 	}
 
-	ic, err := icmp.ListenPacket("ip6:ipv6-icmp", ip.String())
+	// Bind by interface index, not name. Package net resolves a zone name
+	// through a cache which can be stale after an interface is renamed.
+	ic, err := icmp.ListenPacket("ip6:ipv6-icmp", ip.WithZone(strconv.Itoa(ifi.Index)).String())
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}

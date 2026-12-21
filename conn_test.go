@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +33,28 @@ func TestConn(t *testing.T) {
 			c1, c2, addr := testICMPConn(t)
 			tt.fn(t, c1, c2, addr)
 		})
+	}
+}
+
+func TestConnListenStaleInterfaceName(t *testing.T) {
+	// An interface can be renamed, and its old name given to another
+	// interface, after the caller looked it up. Model that with the index of
+	// a usable interface under the name of the loopback. Listen must bind to
+	// the interface the index identifies.
+	ifi := *testInterface(t)
+	ifi.Name = loopbackName(t)
+
+	c, _, err := Listen(&ifi, LinkLocal)
+	if err != nil {
+		if !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("failed to listen: %v", err)
+		}
+
+		t.Skipf("skipping, permission denied, cannot test ICMPv6 NDP: %v", err)
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("failed to close: %v", err)
 	}
 }
 
