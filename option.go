@@ -470,7 +470,7 @@ func (r *RecursiveDNSServer) unmarshal(b []byte) error {
 	}
 
 	servers := make([]netip.Addr, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		// Determine the start and end byte offsets for each address,
 		// effectively iterating 16 bytes at a time to fetch an address.
 		var (
@@ -538,7 +538,7 @@ func (d *DNSSearchList) marshal() ([]byte, error) {
 			return nil, errDNSSLBadDomains
 		}
 
-		for _, label := range strings.Split(dn, ".") {
+		for label := range strings.SplitSeq(dn, ".") {
 			// Label must be convertable to valid Punycode.
 			if !isASCII(label) {
 				return nil, errDNSSLBadDomains

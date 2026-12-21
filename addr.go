@@ -28,9 +28,9 @@ func chooseAddr(addrs []net.Addr, zone string, addr Addr) (netip.Addr, error) {
 	var match func(ip netip.Addr) bool
 	switch addr {
 	case LinkLocal:
-		match = (netip.Addr).IsLinkLocalUnicast
+		match = netip.Addr.IsLinkLocalUnicast
 	case UniqueLocal:
-		match = (netip.Addr).IsPrivate
+		match = netip.Addr.IsPrivate
 	case Global:
 		match = func(ip netip.Addr) bool {
 			// Specifically exclude the ULA range.

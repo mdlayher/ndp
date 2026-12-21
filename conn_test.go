@@ -63,11 +63,8 @@ func testConnEcho(t *testing.T, c1, c2 *Conn, addr netip.Addr) {
 	rs := &RouterSolicitation{}
 
 	var wg sync.WaitGroup
-	wg.Add(1)
 
-	go func() {
-		defer wg.Done()
-
+	wg.Go(func() {
 		// Read and bounce the message back to the second Conn.
 		m, _, _, err := c2.ReadFrom()
 		if err != nil {
@@ -77,7 +74,7 @@ func testConnEcho(t *testing.T, c1, c2 *Conn, addr netip.Addr) {
 		if err := c2.WriteTo(m, nil, addr); err != nil {
 			panicf("failed to write from c2: %v", err)
 		}
-	}()
+	})
 
 	if err := c1.WriteTo(rs, nil, addr); err != nil {
 		t.Fatalf("failed to write from c1: %v", err)
@@ -136,7 +133,7 @@ func testConnFilterInvalid(t *testing.T, c1, c2 *Conn, addr netip.Addr) {
 	}
 
 	var m Message
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		// Acknowledge each write from the other Conn.
 		msg, _, _, err := c1.ReadFrom()
 		sigC <- struct{}{}
