@@ -438,6 +438,16 @@ func uint16Seconds(d time.Duration) (uint16, error) {
 	return uint16(d / time.Second), nil
 }
 
+// uint32Seconds reports whether d fits in a 32-bit seconds field. The
+// all-ones value means infinity for prefix lifetimes, so an out-of-range
+// value is an error instead of a wrap to a finite or infinite lifetime.
+func uint32Seconds(d time.Duration, name string) (uint32, error) {
+	if d < 0 || d/time.Second > 0xffffffff {
+		return 0, fmt.Errorf("ndp: %s out of range", name)
+	}
+	return uint32(d / time.Second), nil
+}
+
 // uint32Millis reports whether d fits in a 32-bit millisecond field.
 func uint32Millis(d time.Duration, name string) (uint32, error) {
 	if d < 0 || d/time.Millisecond > 0xffffffff {

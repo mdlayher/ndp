@@ -433,6 +433,101 @@ func TestPrefixInformationUnmarshalPrefixLength(t *testing.T) {
 	}
 }
 
+// TestPrefixRouteInformationMarshalValidation verifies that marshaling a
+// PrefixInformation or RouteInformation option rejects values which cannot
+// be represented on the wire, instead of silently encoding a different
+// prefix, preference, or lifetime than the caller supplied. It also
+// verifies that a PrefixInformation with a prefix length above 128 is
+// rejected when parsing.
+func TestPrefixRouteInformationMarshalValidation(t *testing.T) {
+	v6 := netip.MustParseAddr("2001:db8::")
+	v4 := netip.MustParseAddr("192.0.2.0")
+
+	tests := []struct {
+		name string
+		o    Option
+	}{
+		{
+			name: "prefix information IPv4 prefix",
+			o:    &PrefixInformation{PrefixLength: 24, Prefix: v4},
+		},
+		{
+			name: "prefix information invalid prefix",
+			o:    &PrefixInformation{PrefixLength: 64},
+		},
+		{
+			name: "prefix information prefix length above 128",
+			o:    &PrefixInformation{PrefixLength: 129, Prefix: v6},
+		},
+		{
+			name: "prefix information negative valid lifetime",
+			o: &PrefixInformation{
+				PrefixLength: 64, Prefix: v6, ValidLifetime: -time.Second,
+			},
+		},
+		{
+			name: "prefix information valid lifetime above infinity",
+			o: &PrefixInformation{
+				PrefixLength: 64, Prefix: v6, ValidLifetime: Infinity + time.Second,
+			},
+		},
+		{
+			name: "prefix information negative preferred lifetime",
+			o: &PrefixInformation{
+				PrefixLength: 64, Prefix: v6, PreferredLifetime: -time.Second,
+			},
+		},
+		{
+			name: "route information IPv4 prefix",
+			o:    &RouteInformation{PrefixLength: 24, Prefix: v4},
+		},
+		{
+			name: "route information reserved preference",
+			o: &RouteInformation{
+				PrefixLength: 64, Prefix: v6, Preference: prfReserved,
+			},
+		},
+		{
+			name: "route information unknown preference",
+			o: &RouteInformation{
+				PrefixLength: 64, Prefix: v6, Preference: Preference(4),
+			},
+		},
+		{
+			name: "route information negative lifetime",
+			o: &RouteInformation{
+				PrefixLength: 64, Prefix: v6, RouteLifetime: -time.Second,
+			},
+		},
+		{
+			name: "route information lifetime above infinity",
+			o: &RouteInformation{
+				PrefixLength: 64, Prefix: v6, RouteLifetime: Infinity + time.Second,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := tt.o.marshal(); err == nil {
+				t.Fatal("marshal succeeded, want error")
+			}
+		})
+	}
+
+	// A wire PrefixInformation with a prefix length above 128 is invalid.
+	raw := &RawOption{Type: optPrefixInformation, Length: piOptLen, Value: make([]byte, 30)}
+	raw.Value[0] = 200
+	copy(raw.Value[14:30], v6.AsSlice())
+	b, err := raw.marshal()
+	if err != nil {
+		t.Fatalf("failed to marshal raw option: %v", err)
+	}
+	if _, err := parseOptions(b); err == nil {
+		t.Fatal("parseOptions succeeded for /200 prefix information, want error")
+	}
+}
+
 func TestRouteInformationUnmarshalPrefixLength(t *testing.T) {
 	// This route prefix easily fits in 2 bytes, but this test will also verify
 	// it can be decoded from 3 bytes due to device behaviors seen in the wild.

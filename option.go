@@ -181,6 +181,17 @@ type PrefixInformation struct {
 func (*PrefixInformation) Code() byte { return optPrefixInformation }
 
 func (pi *PrefixInformation) marshal() ([]byte, error) {
+	// The prefix is an IPv6 prefix: an IPv4 or invalid address would be
+	// copied into the 16-byte field as a different prefix than intended,
+	// and a prefix length above 128 has no masked form to compare against.
+	if err := checkIPv6(pi.Prefix); err != nil {
+		return nil, err
+	}
+	if pi.PrefixLength > 128 {
+		return nil, fmt.Errorf("ndp: invalid prefix information: %s/%d",
+			pi.Prefix, pi.PrefixLength)
+	}
+
 	// Per the RFC:
 	// "The bits in the prefix after the prefix length are reserved and MUST
 	// be initialized to zero by the sender and ignored by the receiver."
@@ -209,11 +220,17 @@ func (pi *PrefixInformation) marshal() ([]byte, error) {
 		raw.Value[1] |= (1 << 6)
 	}
 
-	valid := pi.ValidLifetime.Seconds()
-	binary.BigEndian.PutUint32(raw.Value[2:6], uint32(valid))
+	valid, err := uint32Seconds(pi.ValidLifetime, "valid lifetime")
+	if err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint32(raw.Value[2:6], valid)
 
-	pref := pi.PreferredLifetime.Seconds()
-	binary.BigEndian.PutUint32(raw.Value[6:10], uint32(pref))
+	pref, err := uint32Seconds(pi.PreferredLifetime, "preferred lifetime")
+	if err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint32(raw.Value[6:10], pref)
 
 	// 4 bytes reserved.
 
@@ -252,8 +269,11 @@ func (pi *PrefixInformation) unmarshal(b []byte) error {
 	}
 
 	// Per the RFC, bits in prefix past prefix length are ignored by the
-	// receiver.
+	// receiver. A prefix length above 128 is not a valid IPv6 prefix.
 	pl := raw.Value[0]
+	if pl > 128 {
+		return fmt.Errorf("ndp: invalid prefix information for /%d prefix", pl)
+	}
 	p := netip.PrefixFrom(ip, int(pl)).Masked()
 
 	*pi = PrefixInformation{
@@ -283,6 +303,17 @@ type RouteInformation struct {
 func (*RouteInformation) Code() byte { return optRouteInformation }
 
 func (ri *RouteInformation) marshal() ([]byte, error) {
+	// As in RouterAdvertisement.marshal, the reserved preference value
+	// must not be sent; an out-of-range value would also shift into the
+	// adjacent reserved bits. The prefix is an IPv6 prefix, as in
+	// PrefixInformation.marshal.
+	if err := checkPreference(ri.Preference); err != nil {
+		return nil, err
+	}
+	if err := checkIPv6(ri.Prefix); err != nil {
+		return nil, err
+	}
+
 	// Per the RFC:
 	// "The bits in the prefix after the prefix length are reserved and MUST
 	// be initialized to zero by the sender and ignored by the receiver."
@@ -325,8 +356,11 @@ func (ri *RouteInformation) marshal() ([]byte, error) {
 		raw.Value[1] |= (prf << 3)
 	}
 
-	lt := ri.RouteLifetime.Seconds()
-	binary.BigEndian.PutUint32(raw.Value[2:6], uint32(lt))
+	lt, err := uint32Seconds(ri.RouteLifetime, "route lifetime")
+	if err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint32(raw.Value[2:6], lt)
 
 	copy(raw.Value[6:], ri.Prefix.AsSlice())
 
